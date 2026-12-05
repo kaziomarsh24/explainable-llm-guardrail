@@ -1,0 +1,46 @@
+# OS & Editor
+.DS_Store
+**/.DS_Store
+.vscode/
+.idea/
+
+# Environment & Secrets
+.env
+**/.env
+.env.local
+*.key
+*.pem
+
+# Python / Backend
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Node / Frontend
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.vite/
+
+# Runtime Databases & Uploads
+*.db
+*.sqlite
+*.sqlite3
+backend/data/uploads/*
+backend/data/chroma_db/*
+backend/data/*.db
+
+# Demo Media & Model Weights
+*.mp4
+*.mov
+*.mkv
+*.m4a
+*.wav
+*.mp3
+*.safetensors
+*.pt
+*.log
