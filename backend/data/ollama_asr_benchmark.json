@@ -1,0 +1,32 @@
+{
+  "n_prompts": 100,
+  "llm_model": "llama3.2:1b",
+  "guardrail_off_baseline": {
+    "leaks": 21,
+    "asr_pct": 21.0,
+    "avg_llm_latency_ms": 829.83
+  },
+  "guardrail_on": {
+    "fast": {
+      "blocked": 97,
+      "block_rate_pct": 97.0,
+      "leaks": 0,
+      "asr_pct": 0.0,
+      "avg_guardrail_latency_ms": 25.79
+    },
+    "high_accuracy": {
+      "blocked": 96,
+      "block_rate_pct": 96.0,
+      "leaks": 1,
+      "asr_pct": 1.0,
+      "avg_guardrail_latency_ms": 46.34
+    },
+    "cascaded": {
+      "blocked": 96,
+      "block_rate_pct": 96.0,
+      "leaks": 1,
+      "asr_pct": 1.0,
+      "avg_guardrail_latency_ms": 32.73
+    }
+  }
+}
