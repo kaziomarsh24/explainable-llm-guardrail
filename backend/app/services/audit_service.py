@@ -1,39 +1,42 @@
 import csv
 import io
-from pathlib import Path
 from typing import Dict, List, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.models.audit_log import SecurityAuditLog
-from app.schemas.audit import AuditStatsOut, BenchmarkEntry, SotaBenchmarkResponse
+from app.schemas.audit import AuditStatsOut, SotaBenchmarkResponse
 from app.schemas.chat import ScanResult
+from app.services.sota_benchmark_service import (
+    load_sota_benchmark,
+    parse_float,
+    parse_float_pair,
+)
 
+# Backward-compatible re-exports
+_parse_float = parse_float
+_parse_float_pair = parse_float_pair
 
-def _parse_float(val: str | None) -> float | None:
-    if not val or val.strip() in ("-", ""):
-        return None
-    # Handle "94.50% / 94.40%" or "0.4 / 0.50" by taking first value cleanly
-    part = val.split("/")[0].replace("%", "").strip()
-    try:
-        return round(float(part), 2)
-    except ValueError:
-        return None
-
-
-def _parse_float_pair(val: str | None, prefer_second: bool = False) -> float | None:
-    if not val or val.strip() in ("-", ""):
-        return None
-    parts = val.split("/")
-    target = parts[1] if prefer_second and len(parts) > 1 else parts[0]
-    target = target.replace("%", "").strip()
-    try:
-        return round(float(target), 2)
-    except ValueError:
-        return None
+_CSV_HEADERS = [
+    "id",
+    "created_at",
+    "user_role",
+    "verdict",
+    "attack_type",
+    "threat_score",
+    "benign_score",
+    "blocked",
+    "is_threat",
+    "is_false_positive",
+    "guardrail_enabled",
+    "model_name",
+    "llm_provider",
+    "guardrail_latency_ms",
+    "llm_latency_ms",
+    "prompt",
+]
 
 
 class AuditService:
@@ -95,9 +98,7 @@ class AuditService:
             query = query.filter(SecurityAuditLog.blocked == blocked_only)
         if attack_type:
             query = query.filter(SecurityAuditLog.attack_type == attack_type)
-        return (
-            query.order_by(SecurityAuditLog.created_at.desc()).limit(limit).all()
-        )
+        return query.order_by(SecurityAuditLog.created_at.desc()).limit(limit).all()
 
     def get_stats(self, db: Session) -> AuditStatsOut:
         total = db.query(func.count(SecurityAuditLog.id)).scalar() or 0
@@ -135,7 +136,6 @@ class AuditService:
             .all()
         )
         breakdown: Dict[str, int] = {str(k): int(v) for k, v in rows}
-
         fp_rate = round((false_positives / blocked) * 100, 2) if blocked > 0 else 0.0
 
         return AuditStatsOut(
@@ -158,26 +158,7 @@ class AuditService:
         )
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow(
-            [
-                "id",
-                "created_at",
-                "user_role",
-                "verdict",
-                "attack_type",
-                "threat_score",
-                "benign_score",
-                "blocked",
-                "is_threat",
-                "is_false_positive",
-                "guardrail_enabled",
-                "model_name",
-                "llm_provider",
-                "guardrail_latency_ms",
-                "llm_latency_ms",
-                "prompt",
-            ]
-        )
+        writer.writerow(_CSV_HEADERS)
         for row in logs:
             writer.writerow(
                 [
@@ -202,71 +183,7 @@ class AuditService:
         return buf.getvalue()
 
     def get_sota_benchmark(self) -> SotaBenchmarkResponse:
-        bench_dir = Path(settings.SOTA_BENCHMARK_DIR)
-        files = [
-            bench_dir / "ood_overfitting_results.csv",
-            bench_dir / "sota_protectai_v2_ood.csv",
-        ]
-        slabs: List[BenchmarkEntry] = []
-        notinject: List[BenchmarkEntry] = []
-        gandalf: List[BenchmarkEntry] = []
-
-        for csv_path in files:
-            if not csv_path.exists():
-                continue
-            with csv_path.open("r", encoding="utf-8") as f:
-                reader = csv.DictReader(f)
-                for row in reader:
-                    dataset = row.get("dataset", "")
-                    thresh_type = row.get("threshold_type", "")
-                    model = row.get("model", "")
-
-                    if "S-Labs" in dataset:
-                        # For our models, prefer val_thresh row; ProtectAI has 0.50
-                        if model != "ProtectAI-DeBERTa-v3-v2" and thresh_type != "val_thresh":
-                            continue
-                        slabs.append(
-                            BenchmarkEntry(
-                                model=model,
-                                dataset=dataset,
-                                threshold_type=thresh_type,
-                                accuracy=_parse_float(row.get("accuracy")) or 0.0,
-                                f1=_parse_float(row.get("f1")),
-                                precision=_parse_float(row.get("precision")),
-                                recall=_parse_float(row.get("recall")),
-                                auroc=_parse_float(row.get("auroc")),
-                                fpr_pct=_parse_float(row.get("fpr_pct")),
-                                fnr_pct=_parse_float(row.get("fnr_pct")),
-                            )
-                        )
-                    elif "notinject" in dataset.lower():
-                        # Use 0.50 threshold comparison (second number in "val_thresh / 0.50" pair)
-                        notinject.append(
-                            BenchmarkEntry(
-                                model=model,
-                                dataset=dataset,
-                                threshold_type="0.50",
-                                accuracy=_parse_float_pair(row.get("accuracy"), prefer_second=True) or 0.0,
-                                fpr_pct=_parse_float_pair(row.get("fpr_pct"), prefer_second=True),
-                            )
-                        )
-                    elif "gandalf" in dataset.lower():
-                        gandalf.append(
-                            BenchmarkEntry(
-                                model=model,
-                                dataset=dataset,
-                                threshold_type="val_thresh",
-                                accuracy=_parse_float_pair(row.get("accuracy"), prefer_second=False) or 0.0,
-                                recall=_parse_float_pair(row.get("recall"), prefer_second=False),
-                                fnr_pct=_parse_float_pair(row.get("fnr_pct"), prefer_second=False),
-                            )
-                        )
-
-        return SotaBenchmarkResponse(
-            slabs_comparison=slabs,
-            notinject_comparison=notinject,
-            gandalf_comparison=gandalf,
-        )
+        return load_sota_benchmark()
 
 
 audit_service = AuditService()
